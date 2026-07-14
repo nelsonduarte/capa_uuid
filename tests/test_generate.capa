@@ -1,0 +1,111 @@
+// tests/test_generate.capa
+//
+// Generation: v4 (needs {Random}), v7_at (needs {Random}), and the live
+// v7 (needs {Random, Clock}). The RANDOM VALUE of a UUID is Capa's
+// seeded SplitMix64 output, NOT Python's `uuid` value, so this file does
+// NOT oracle the bytes against Python. Instead it asserts:
+//
+//   * DETERMINISM: a fixed seed yields the same string every time and,
+//     because `capa test --both` diffs stdout, byte-identically on the
+//     Python and Wasm backends. The baked strings below are the seeded
+//     Capa output, captured once and pinned.
+//   * STRUCTURE: `is_valid` accepts it, `version_of` is 4 / 7, the
+//     version nibble is correct, and the variant nibble is one of the RFC
+//     `10xx` values (8, 9, a, b).
+//   * TIMESTAMP (v7): the 48-bit millisecond prefix decodes back to the
+//     exact `unix_ms` passed to `uuid_v7_at` (the oracle for the encoding
+//     is the input value itself), v7s are time-ordered by that prefix,
+//     and the live `uuid_v7` prefix tracks the wall clock.
+
+import capa_test.testing
+import capa_uuid.uuid
+import support
+
+// Assert the shared structural invariants of a generated UUID.
+fun check_structure(t: Tester, stdio: Stdio, name: String, s: String, want_version: Int)
+    t.eq_bool(stdio, "${name}_valid", is_valid(s), true)
+    t.eq_str(stdio, "${name}_verchar", version_char(s), version_char_of(want_version))
+    t.eq_bool(stdio, "${name}_variant", is_variant_ok(variant_char(s)), true)
+    match version_of(s)
+        Ok(v)  -> t.eq_int(stdio, "${name}_version", v, want_version)
+        Err(e) -> t.fail(stdio, "${name}_version", "unexpected error: ${uuid_error_message(e)}")
+
+// The single hex character a version number renders as (4 -> "4").
+fun version_char_of(v: Int) -> String
+    return match "0123456789abcdef".char_at(v)
+        Some(ch) -> ch
+        None     -> "?"
+
+fun main(stdio: Stdio, rand: Random, clock: Clock)
+    let t = tester()
+
+    // --- v4: determinism (pinned seeded output) ---
+
+    let v4a = uuid_v4(rand.with_seed(42))
+    let v4b = uuid_v4(rand.with_seed(42))
+    t.eq_str(stdio, "v4_seed42",      v4a, "95035294-f206-4da4-95ae-bfbee6b7dcf2")
+    t.eq_str(stdio, "v4_seed42_again", v4b, "95035294-f206-4da4-95ae-bfbee6b7dcf2")
+    t.eq_bool(stdio, "v4_deterministic", v4a == v4b, true)
+
+    let v4c = uuid_v4(rand.with_seed(7))
+    t.eq_str(stdio, "v4_seed7", v4c, "d71c02cb-da11-46fe-a169-eb2c4e30e6f8")
+    // Different seeds give different UUIDs.
+    t.ne_str(stdio, "v4_distinct", v4a, v4c)
+
+    // --- v4: structure (version 4, variant 10xx) ---
+
+    check_structure(t, stdio, "v4a", v4a, 4)
+    check_structure(t, stdio, "v4c", v4c, 4)
+
+    // --- v7_at: determinism + exact timestamp round-trip ---
+
+    let ms = 1734567890123
+    let v7a = uuid_v7_at(rand.with_seed(7), ms)
+    let v7b = uuid_v7_at(rand.with_seed(7), ms)
+    t.eq_str(stdio, "v7_seed7_ms", v7a, "0193dc4d-8ccb-771c-82cb-da11f6fe6169")
+    t.eq_bool(stdio, "v7_deterministic", v7a == v7b, true)
+    // The 48-bit prefix decodes back to the exact millisecond input.
+    t.eq_int(stdio, "v7_prefix_ms", prefix_ms(v7a), ms)
+    check_structure(t, stdio, "v7a", v7a, 7)
+
+    // A tiny timestamp (ms = 1) and a different seed: the prefix is all
+    // zeros but for the low bit, and still decodes exactly.
+    let v7c = uuid_v7_at(rand.with_seed(99), 1)
+    t.eq_str(stdio, "v7_seed99_ms1", v7c, "00000000-0001-73a4-bbd7-f47343c33e14")
+    t.eq_int(stdio, "v7_prefix_ms1", prefix_ms(v7c), 1)
+    check_structure(t, stdio, "v7c", v7c, 7)
+
+    // --- v7_at: time-ordering by the encoded timestamp ---
+
+    let early = uuid_v7_at(rand.with_seed(1), 1000)
+    let late  = uuid_v7_at(rand.with_seed(1), 2000)
+    t.eq_int(stdio, "v7_order_early", prefix_ms(early), 1000)
+    t.eq_int(stdio, "v7_order_late",  prefix_ms(late),  2000)
+    t.eq_bool(stdio, "v7_time_ordered", prefix_ms(early) < prefix_ms(late), true)
+
+    // The 48-bit field holds up to ms = 2^48 - 1; the maximum value
+    // round-trips exactly through the encoder and back.
+    let maxms = 281474976710655
+    let vmax = uuid_v7_at(rand.with_seed(3), maxms)
+    t.eq_int(stdio, "v7_prefix_max", prefix_ms(vmax), maxms)
+    check_structure(t, stdio, "vmax", vmax, 7)
+
+    // --- live v7: the prefix tracks the wall clock ---
+    //
+    // Reads the same Clock the UUID is stamped from, so the decoded
+    // prefix must land within a generous window of the reading. No
+    // clock-dependent VALUE is printed (only ok/FAIL), so this passes
+    // `--both` despite the Python and Wasm runs happening at different
+    // instants.
+
+    let now_ms = to_int(clock.now_secs() * 1000.0)
+    let live = uuid_v7(rand.with_seed(7), clock)
+    check_structure(t, stdio, "live", live, 7)
+    let p = prefix_ms(live)
+    // Within one minute either side of the reading taken just before.
+    t.eq_bool(stdio, "live_prefix_window", p >= now_ms - 60000 and p <= now_ms + 60000, true)
+    // The random tail (bytes 6..15) matches the fixed-seed v7 above, so
+    // only the timestamp prefix differs between them.
+    t.eq_str(stdio, "live_tail", live.substring(14, 36), v7a.substring(14, 36))
+
+    t.finish(stdio)

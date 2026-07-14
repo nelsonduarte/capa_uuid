@@ -1,0 +1,61 @@
+// tests/support.capa
+//
+// Small helpers shared by the suite. The generation tests decode the
+// 48-bit millisecond timestamp back out of a v7 UUID's leading hex, so
+// they can assert the encoding round-trips exactly against the oracle
+// value; the structural checks read the version and variant nibbles by
+// position. These live here so both test files can use them.
+
+const HEXCHARS: String = "0123456789abcdef"
+
+/// The value 0..15 of a single lowercase hex character, or -1.
+pub fun hex_val(c: String) -> Int
+    var j = 0
+    while j < 16
+        if hchar(j) == c
+            return j
+        j = j + 1
+    return -1
+
+fun hchar(i: Int) -> String
+    return match HEXCHARS.char_at(i)
+        Some(ch) -> ch
+        None     -> ""
+
+/// The character at index `i` of `s`, or "" past the end.
+pub fun at(s: String, i: Int) -> String
+    return match s.char_at(i)
+        Some(ch) -> ch
+        None     -> ""
+
+/// Parse a lowercase hex String into an Int (big-endian). Non-hex
+/// characters contribute nothing useful; callers pass clean hex.
+pub fun hex_to_int(hex: String) -> Int
+    var acc = 0
+    var i = 0
+    let n = hex.length()
+    while i < n
+        acc = (acc << 4) | hex_val(at(hex, i))
+        i = i + 1
+    return acc
+
+/// The 48-bit millisecond timestamp encoded in a canonical v7 UUID: the
+/// first group (8 hex, indices 0..7) plus the second group (4 hex,
+/// indices 9..12), decoded big-endian.
+pub fun prefix_ms(s: String) -> Int
+    return hex_to_int("${s.substring(0, 8)}${s.substring(9, 13)}")
+
+/// The version nibble character (index 14, first hex of the third group).
+pub fun version_char(s: String) -> String
+    return at(s, 14)
+
+/// The variant nibble character (index 19, first hex of the fourth
+/// group). For an RFC 4122 / 9562 UUID the top two bits are `10`, so this
+/// character is one of 8, 9, a, b.
+pub fun variant_char(s: String) -> String
+    return at(s, 19)
+
+/// True iff `c` is one of the RFC variant nibbles (8, 9, a, b): the
+/// `10xx` high bits.
+pub fun is_variant_ok(c: String) -> Bool
+    return c == "8" or c == "9" or c == "a" or c == "b"

@@ -1,0 +1,88 @@
+// tests/test_validate.capa
+//
+// Validation and version extraction, PURE (no capability). The accept
+// vectors are canonical UUID strings produced by Python's stdlib `uuid`
+// module (the oracle): `str(uuid.uuid4())`, `str(uuid.uuid1())`, an
+// explicit version-6 value, the nil UUID, and two RFC 9562 v7 strings.
+// The reject table covers wrong length, non-hex characters, uppercase,
+// missing / misplaced dashes, a brace-wrapped GUID, trailing junk, and
+// the empty string. `is_valid` and `version_of` take no capabilities, so
+// this whole file runs with just `Stdio`.
+
+import capa_test.testing
+import capa_uuid.uuid
+import support
+
+fun accept(t: Tester, stdio: Stdio, name: String, s: String)
+    t.eq_bool(stdio, name, is_valid(s), true)
+
+fun reject(t: Tester, stdio: Stdio, name: String, s: String)
+    t.eq_bool(stdio, name, is_valid(s), false)
+
+fun expect_version(t: Tester, stdio: Stdio, name: String, s: String, want: Int)
+    match version_of(s)
+        Ok(v)  -> t.eq_int(stdio, name, v, want)
+        Err(e) -> t.fail(stdio, name, "unexpected error: ${uuid_error_message(e)}")
+
+fun expect_version_err(t: Tester, stdio: Stdio, name: String, s: String)
+    match version_of(s)
+        Ok(v)  -> t.fail(stdio, name, "expected error, got version ${v}")
+        Err(_) -> t.check(stdio, name, true)
+
+fun main(stdio: Stdio)
+    let t = tester()
+
+    // --- Accept: canonical lowercase UUIDs (Python `uuid` oracle) ---
+
+    accept(t, stdio, "accept_v4",   "1ab83ea6-c4a9-463e-854d-11240d11b660")
+    accept(t, stdio, "accept_v1",   "7cf385b2-7fb5-11f1-86f7-acf23c4a5f20")
+    accept(t, stdio, "accept_v6",   "00112233-4455-6677-8899-aabbccddeeff")
+    accept(t, stdio, "accept_v7a",  "01234567-89ab-7abc-8123-456789abcdef")
+    accept(t, stdio, "accept_v7b",  "0193dc4d-8ccb-7234-bedc-ba9876543210")
+    accept(t, stdio, "accept_nil",  "00000000-0000-0000-0000-000000000000")
+    // All-f and all-9 exercise every hex position at the extremes.
+    accept(t, stdio, "accept_maxf", "ffffffff-ffff-ffff-ffff-ffffffffffff")
+    accept(t, stdio, "accept_nil2", nil_uuid())
+
+    // --- Reject: malformed input is never valid ---
+
+    reject(t, stdio, "reject_empty",     "")
+    reject(t, stdio, "reject_short",     "1ab83ea6-c4a9-463e-854d-11240d11b66")
+    reject(t, stdio, "reject_long",      "1ab83ea6-c4a9-463e-854d-11240d11b6600")
+    reject(t, stdio, "reject_nonhex",    "1ab83ea6-c4a9-463e-854d-11240d11b66g")
+    reject(t, stdio, "reject_upper",     "1AB83EA6-C4A9-463E-854D-11240D11B660")
+    reject(t, stdio, "reject_nodashes",  "1ab83ea6c4a9463e854d11240d11b660")
+    // A dash shifted one position left: index 7 is `-`, index 8 is hex.
+    reject(t, stdio, "reject_dashpos",   "1ab83ea-6c4a9-463e-854d-11240d11b660")
+    // Brace-wrapped GUID (Microsoft registry form) is not canonical.
+    reject(t, stdio, "reject_braces",    "{1ab83ea6-c4a9-463e-854d-11240d11b660}")
+    // Trailing whitespace / junk after an otherwise valid body.
+    reject(t, stdio, "reject_trailing",  "1ab83ea6-c4a9-463e-854d-11240d11b660 ")
+    // A hex digit where a dash is required (index 8).
+    reject(t, stdio, "reject_hexfordash", "1ab83ea60c4a9-463e-854d-11240d11b660")
+    // Urn-prefixed form is rejected (not canonical bare text).
+    reject(t, stdio, "reject_urn",       "urn:uuid:1ab83ea6-c4a9-463e-854d-11240d11b660")
+
+    // --- version_of: the version nibble of a valid UUID ---
+
+    expect_version(t, stdio, "ver_v4", "1ab83ea6-c4a9-463e-854d-11240d11b660", 4)
+    expect_version(t, stdio, "ver_v1", "7cf385b2-7fb5-11f1-86f7-acf23c4a5f20", 1)
+    expect_version(t, stdio, "ver_v6", "00112233-4455-6677-8899-aabbccddeeff", 6)
+    expect_version(t, stdio, "ver_v7", "0193dc4d-8ccb-7234-bedc-ba9876543210", 7)
+
+    // The nil UUID is a valid canonical form but has version nibble 0,
+    // which is not a defined version 1..8: `version_of` reports an error.
+    match version_of(nil_uuid())
+        Ok(v)                     -> t.fail(stdio, "ver_nil", "expected error, got ${v}")
+        Err(InvalidVersion(n))    -> t.eq_int(stdio, "ver_nil", n, 0)
+        Err(InvalidFormat(_))     -> t.fail(stdio, "ver_nil", "wrong variant")
+
+    // A malformed string gives the InvalidFormat variant, not a version.
+    match version_of("nope")
+        Ok(v)                  -> t.fail(stdio, "ver_bad", "expected error, got ${v}")
+        Err(InvalidFormat(s))  -> t.eq_str(stdio, "ver_bad", s, "nope")
+        Err(InvalidVersion(_)) -> t.fail(stdio, "ver_bad", "wrong variant")
+
+    expect_version_err(t, stdio, "ver_err_upper", "1AB83EA6-C4A9-463E-854D-11240D11B660")
+
+    t.finish(stdio)

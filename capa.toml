@@ -1,0 +1,26 @@
+# capa_uuid package manifest. Unlike the pure sibling libraries, this
+# one USES capabilities, and its showcase is an HONEST, MINIMAL surface:
+# `uuid_v4` needs exactly {Random}, `uuid_v7` needs exactly
+# {Random, Clock}, and validation / formatting need NOTHING. There is no
+# Fs, Net, Env, Db, Proc, or Unsafe anywhere. `capa --manifest uuid.capa`
+# proves the per-function surface.
+#
+# The library has NO runtime dependencies: it uses only built-in
+# capabilities plus String.
+#
+# capa_test is a dev-dependency, resolved only when this repository is
+# itself the install root (running its own tests), never when capa_uuid
+# is consumed downstream. It is pinned to its published v0.1.0 tag with
+# the publisher verify_key: the same git + tag + verify_key shape a real
+# consumer uses, so `capa install` enforces the full supply-chain check
+# (lockfile SHA + GPG tag signature + SLSA L2 provenance) on it too.
+
+[package]
+name = "capa_uuid"
+version = "0.1.0"
+capa = ">=1.1.0"
+
+[dev-dependencies.capa_test]
+git = "https://github.com/nelsonduarte/capa_test"
+tag = "v0.1.0"
+verify_key = "6C1D222D491FB88031E041A536CFB426101AA24B"

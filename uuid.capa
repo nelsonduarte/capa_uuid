@@ -1,0 +1,219 @@
+// capa_uuid.uuid
+//
+// UUID generation and validation, with an HONEST, MINIMAL capability
+// surface. Unlike the pure sibling libraries (capa_base64, capa_hash),
+// this one DOES use capabilities, and the point of the library is that
+// `capa --manifest` proves each function needs no more authority than
+// its job actually requires:
+//
+//   * `uuid_v4`     needs exactly {Random}          - random bytes only
+//   * `uuid_v7_at`  needs exactly {Random}          - caller supplies the ms
+//   * `uuid_v7`     needs exactly {Random, Clock}   - reads the wall clock
+//   * `is_valid`    needs NOTHING (pure)            - structural check
+//   * `version_of`  needs NOTHING (pure)            - reads one nibble
+//   * `nil_uuid`    needs NOTHING (pure)            - a constant
+//
+// A function that never receives `Clock` cannot read the clock; a
+// function that never receives `Random` cannot draw randomness. The
+// type of each function IS the proof of its authority. `Clock` is
+// confined to the single thin `uuid_v7` wrapper; the actual byte layout
+// lives in `uuid_v7_at`, which only needs `Random`.
+//
+// FORMAT (RFC 4122 / RFC 9562): the canonical text form is 36 chars,
+//
+//     xxxxxxxx-xxxx-Mxxx-Nxxx-xxxxxxxxxxxx
+//
+// 32 lowercase hex digits in five dash-separated groups of 8-4-4-4-12.
+// `M` is the version nibble; the top bits of `N` are the variant. All
+// output is byte-identical on the Python and Wasm backends: the seeded
+// RNG (SplitMix64) and the formatting are shared across both.
+//
+// NOT CRYPTOGRAPHICALLY SECURE. Capa's `Random` is a fast, reproducible
+// PRNG (SplitMix64), not a CSPRNG. The v4 / v7 UUIDs here are fine for
+// identifiers, keys, and ordering, but MUST NOT be used where a value's
+// security depends on unpredictability (tokens, secrets, nonces).
+//
+// CASE: `is_valid` and `version_of` accept ONLY the canonical LOWERCASE
+// form (matching Python's `str(uuid.uuid4())` and the generators here).
+// An uppercase or brace-wrapped GUID is REJECTED; normalise with
+// `String.to_lower()` and strip braces before validating if you need to
+// accept those.
+
+// The 16 lowercase hex digits, indexed 0..15 by their nibble value.
+const HEX: String = "0123456789abcdef"
+
+/// The error type the fallible parsers return in the `Err` arm instead
+/// of panicking or guessing.
+pub type UuidError =
+    InvalidFormat(String)   // not a canonical 8-4-4-4-12 lowercase UUID
+    InvalidVersion(Int)     // a canonical UUID whose version is not 1..8
+
+/// A human-readable message for a `UuidError`.
+pub fun uuid_error_message(e: UuidError) -> String
+    return match e
+        InvalidFormat(s) -> "not a canonical UUID: '${s}'"
+        InvalidVersion(v) -> "unsupported UUID version ${v}"
+
+// ---------------------------------------------------------------
+// Hex helpers (pure).
+
+/// The lowercase hex digit for a nibble value in 0..15.
+fun hex_digit(v: Int) -> String
+    return match HEX.char_at(v)
+        Some(ch) -> ch
+        None     -> "?"
+
+/// The two lowercase hex digits of a byte (masked to 0..255).
+fun byte_to_hex(b: Int) -> String
+    let v = b & 0xFF
+    return "${hex_digit(v >> 4)}${hex_digit(v & 0x0F)}"
+
+/// The value 0..15 of a single lowercase hex character, or -1 if the
+/// character is not one of `0-9a-f`. Uppercase is intentionally not a
+/// hex digit here (canonical UUIDs are lowercase).
+fun hex_value(c: String) -> Int
+    var j = 0
+    while j < 16
+        if hex_char(j) == c
+            return j
+        j = j + 1
+    return -1
+
+/// The character at index `i` of `HEX` (helper for the linear scan).
+fun hex_char(i: Int) -> String
+    return match HEX.char_at(i)
+        Some(ch) -> ch
+        None     -> ""
+
+/// The character at index `i` of `s`, or "" past the end.
+fun char_str(s: String, i: Int) -> String
+    return match s.char_at(i)
+        Some(ch) -> ch
+        None     -> ""
+
+// ---------------------------------------------------------------
+// Formatting (pure).
+
+/// Render 16 bytes as a canonical lowercase UUID string, inserting the
+/// dashes at the 8-4-4-4-12 group boundaries. Bytes are masked to 0..255.
+fun format_uuid(bytes: List<Int>) -> String
+    var hex = ""
+    var i = 0
+    while i < 16
+        hex = "${hex}${byte_to_hex(bytes[i])}"
+        i = i + 1
+    return "${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20, 32)}"
+
+/// Stamp the RFC 4122 / 9562 version nibble and variant bits into a
+/// 16-byte layout: byte 6 carries the version in its high nibble, byte
+/// 8 carries the `10` variant in its top two bits. Returns a fresh list
+/// (Capa lists are rebuilt rather than mutated by index).
+fun stamp_version_variant(bytes: List<Int>, version: Int) -> List<Int>
+    let out: List<Int> = []
+    var i = 0
+    while i < 16
+        var b = bytes[i]
+        if i == 6
+            b = (b & 0x0F) | (version << 4)
+        elif i == 8
+            b = (b & 0x3F) | 0x80
+        out.push(b)
+        i = i + 1
+    return out
+
+// ---------------------------------------------------------------
+// Randomness (needs {Random}).
+
+/// Draw `n` bytes (each 0..255) from `rand`, in order. This is the ONLY
+/// helper that touches `Random`, so every function's Random footprint is
+/// exactly "does it call this (directly or transitively)".
+fun draw_bytes(rand: Random, n: Int) -> List<Int>
+    let out: List<Int> = []
+    var i = 0
+    while i < n
+        out.push(rand.int_range(0, 256))
+        i = i + 1
+    return out
+
+// ---------------------------------------------------------------
+// Timestamp encoding (pure).
+
+/// The big-endian 48-bit millisecond timestamp as 6 bytes (bits 47..0).
+/// Bits above 48 are dropped, matching the RFC 9562 `unix_ts_ms` field.
+fun ms_to_bytes(unix_ms: Int) -> List<Int>
+    let out: List<Int> = []
+    out.push((unix_ms >> 40) & 0xFF)
+    out.push((unix_ms >> 32) & 0xFF)
+    out.push((unix_ms >> 24) & 0xFF)
+    out.push((unix_ms >> 16) & 0xFF)
+    out.push((unix_ms >> 8) & 0xFF)
+    out.push(unix_ms & 0xFF)
+    return out
+
+// ---------------------------------------------------------------
+// Public surface.
+
+/// A random (version 4) UUID (RFC 4122 section 4.4). Draws 16 random
+/// bytes, then fixes the version nibble to `4` and the variant to `10`.
+/// Needs EXACTLY {Random}: it cannot read the clock, the filesystem, the
+/// network, or anything else, and `capa --manifest` proves it.
+pub fun uuid_v4(rand: Random) -> String
+    let bytes = draw_bytes(rand, 16)
+    return format_uuid(stamp_version_variant(bytes, 4))
+
+/// A time-ordered (version 7) UUID (RFC 9562) with an EXPLICIT
+/// millisecond timestamp: the 48-bit big-endian `unix_ms` prefix, then
+/// version `7`, the `10` variant, and a random tail. Needs EXACTLY
+/// {Random} (the caller supplies the time), so it is fully deterministic
+/// for a fixed seed and timestamp. `uuid_v7` is the wall-clock wrapper.
+pub fun uuid_v7_at(rand: Random, unix_ms: Int) -> String
+    let bytes = ms_to_bytes(unix_ms)
+    let tail = draw_bytes(rand, 10)
+    for b in tail
+        bytes.push(b)
+    return format_uuid(stamp_version_variant(bytes, 7))
+
+/// A time-ordered (version 7) UUID (RFC 9562) stamped with the CURRENT
+/// wall-clock time. Reads `clock.now_secs()`, converts to a 48-bit
+/// millisecond timestamp, and delegates the layout to `uuid_v7_at`.
+/// Needs EXACTLY {Random, Clock}: the only reason it holds `Clock` is to
+/// read the current time; `Clock` is confined to this one function.
+pub fun uuid_v7(rand: Random, clock: Clock) -> String
+    let unix_ms = to_int(clock.now_secs() * 1000.0)
+    return uuid_v7_at(rand, unix_ms)
+
+/// True iff `s` is a canonical lowercase UUID: 36 chars, lowercase hex
+/// in an 8-4-4-4-12 layout with dashes at indices 8, 13, 18, 23. PURE
+/// (no capability): a structural check over the characters, nothing more.
+/// Uppercase, braces, and any trailing junk are REJECTED.
+pub fun is_valid(s: String) -> Bool
+    if s.length() != 36
+        return false
+    var i = 0
+    while i < 36
+        let c = char_str(s, i)
+        if i == 8 or i == 13 or i == 18 or i == 23
+            if c != "-"
+                return false
+        else
+            if hex_value(c) < 0
+                return false
+        i = i + 1
+    return true
+
+/// The version nibble (1..8) of a canonical UUID (the first hex digit of
+/// the third group, at index 14). PURE. Returns `Err(InvalidFormat)` if
+/// `s` is not a canonical UUID, or `Err(InvalidVersion)` if its version
+/// nibble is not one of the defined versions 1..8 (so the nil UUID, whose
+/// nibble is 0, is an `Err`).
+pub fun version_of(s: String) -> Result<Int, UuidError>
+    if not is_valid(s)
+        return Err(InvalidFormat(s))
+    let v = hex_value(char_str(s, 14))
+    if v < 1 or v > 8
+        return Err(InvalidVersion(v))
+    return Ok(v)
+
+/// The nil UUID (RFC 9562 section 5.9): all 128 bits zero.
+pub fun nil_uuid() -> String
+    return "00000000-0000-0000-0000-000000000000"

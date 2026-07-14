@@ -1,0 +1,53 @@
+// example.capa
+//
+// Generate a v4 and a v7 UUID, validate them, and print their versions.
+// The interesting part is the capabilities `main` threads in: `Random`
+// for v4, and `Random` + `Clock` for v7. `is_valid` and `version_of`
+// receive NOTHING, because they need nothing.
+//
+// Run from the repository root:
+//
+//     capa --run example.capa
+//     capa --wasm --run example.capa   # v4/v7 values are byte-identical
+//                                      # for a fixed seed; the wall-clock
+//                                      # prefix of the live v7 differs by
+//                                      # the moment it runs
+//
+// Seeding the RNG (`with_seed`) makes the output reproducible, which is
+// why the two seeded UUIDs below print the same on every run and on both
+// backends. Drop the `with_seed` calls for system-entropy randomness.
+
+import capa_uuid.uuid
+
+fun main(stdio: Stdio, rand: Random, clock: Clock)
+    // A random (version 4) UUID. Needs only `Random`.
+    let v4 = uuid_v4(rand.with_seed(42))
+    stdio.println("v4:         ${v4}")
+    stdio.println("  valid:    ${is_valid(v4)}")
+    show_version(stdio, v4)
+
+    // A time-ordered (version 7) UUID with an explicit timestamp: fully
+    // deterministic, needs only `Random`.
+    let v7 = uuid_v7_at(rand.with_seed(7), 1734567890123)
+    stdio.println("v7 (fixed): ${v7}")
+    stdio.println("  valid:    ${is_valid(v7)}")
+    show_version(stdio, v7)
+
+    // A live v7 stamped with the current wall clock. Needs `Random` and
+    // `Clock`; the millisecond prefix reflects the moment it runs.
+    let v7_now = uuid_v7(rand.with_seed(7), clock)
+    stdio.println("v7 (now):   ${v7_now}")
+    stdio.println("  valid:    ${is_valid(v7_now)}")
+    show_version(stdio, v7_now)
+
+    // The nil UUID is a valid canonical form but has no version (its
+    // version nibble is 0), so `version_of` reports an error.
+    let nil = nil_uuid()
+    stdio.println("nil:        ${nil}")
+    stdio.println("  valid:    ${is_valid(nil)}")
+    show_version(stdio, nil)
+
+fun show_version(stdio: Stdio, s: String)
+    match version_of(s)
+        Ok(v)  -> stdio.println("  version:  ${v}")
+        Err(e) -> stdio.println("  version:  (${uuid_error_message(e)})")
