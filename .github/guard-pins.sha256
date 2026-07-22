@@ -1,0 +1,118 @@
+# THE GUARD REVISION THIS REPOSITORY AUDITED, BY CONTENT.
+#
+# .github/workflows/release.yml pins the shared release guards by commit
+# SHA. A SHA is content-addressed and therefore immutable, so the pin
+# cannot be edited under us. What a SHA does NOT do is tell a reader what
+# is in it, and nothing states which BYTES were looked at before pinning
+# them. That is what this file is for.
+#
+# Every file the guards execute is recorded below by SHA-256, taken at
+# the pinned revision. tests/test_guard_pins.sh re-fetches each one and
+# refuses any difference, so:
+#
+#   * bumping the pin without re-auditing goes RED, because the digests
+#     below describe a revision the workflow no longer names;
+#   * a pin that resolves to bytes other than the audited ones goes RED,
+#     which is the falsifiable form of "we ran what we pinned";
+#   * the check runs offline of any claim the guards make about
+#     themselves, before a tag is ever pushed.
+#
+# WHAT REMAINS TRUSTED, stated plainly rather than papered over: that
+# GitHub runs the workflow file living at the pinned SHA. A workflow
+# cannot establish its own identity from inside itself, because a
+# substituted file could simply print the expected answer. That is the
+# platform's guarantee and the reason `uses:@<sha>` is written by SHA.
+# Everything downstream of it is checked here by content.
+#
+# THE DIGESTS BELOW WERE WRITTEN BY `bash fleet/guard_pins.sh`, which
+# fetched each file at 2db00705e05b1774cf41eb58006e6533cfca4d55 and hashed it. Do not
+# hand-edit them, and do not copy this file from another repository: a
+# copied record passes every check while having audited nothing, because
+# the digests are genuinely the pinned revision's bytes. What a copy
+# cannot carry is the reading.
+#
+# TO RE-AUDIT AFTER A PIN BUMP: read the diff, then re-run
+# `bash fleet/guard_pins.sh <this repository>` and rewrite the note below.
+#
+#   https://github.com/nelsonduarte/capa-language/compare/<old>...2db00705e05b1774cf41eb58006e6533cfca4d55
+
+# ---------------------------------------------------------------------
+# AUDIT NOTE, capa_uuid's first adoption of the guards, 2026-07-22.
+#
+# This is a FIRST pin, so there is no old revision to diff against.
+# 2db0070 ("fix(ci): job.workflow_sha, and stop the guards claiming a
+# proof they cannot have", PR #91) is the revision the rest of the fleet
+# pins, and it is an ancestor of the compiler repository's main.
+#
+# ALL FIVE FILES BELOW WERE OPENED AND READ AT THIS REVISION, not
+# accepted on their digests. What they do, in the order the release runs
+# them:
+#
+#   release-guards.yml     Refuses a non-v* tag and an empty
+#                          job.workflow_sha / job.workflow_repository
+#                          BEFORE any checkout, because actions/checkout
+#                          given an empty ref falls back to the default
+#                          branch. Fetches the guard scripts at that SHA,
+#                          confirms the checkout honoured the ref, then
+#                          verifies them against the guard-digests THIS
+#                          repository supplies. Reads every input through
+#                          `env:` rather than `${{ }}` interpolation.
+#   check_tag_version.sh   Reads `version` from [package] only, via a
+#                          table-scoped awk, and requires tag == v<ver>.
+#                          Fails closed on zero or several version lines.
+#   capa_floor.sh          Reads `capa` from [package] the same way and
+#                          hands the clean room the released compiler to
+#                          download. For this repository that is 1.18.1.
+#   clean_room_build.sh    Extracts the tarball into an empty absolute
+#                          room under RUNNER_TEMP, requires exactly one
+#                          top-level directory, unsets CAPA_PATH, and
+#                          runs each consumer command with the status
+#                          read explicitly. Zero commands is an error.
+#   verify_guard_digests.sh
+#                          Refuses a malformed line, an absolute or
+#                          `..`-bearing path, a missing file, a digest
+#                          mismatch, and an empty list.
+#
+# TWO THINGS AT THIS PIN THAT ARE NO LONGER TRUE OF THE COMPILER, found
+# by reading the pinned bytes against the compiler's current main. Both
+# are recorded because an adopter reads the PINNED file, not main.
+#
+#   1. capa_floor.sh's header says "nothing in the compiler ENFORCES
+#      this field today ... a package declaring capa = '>=1.17.0'
+#      installs and builds without complaint on 1.2.0". That is FALSE
+#      since compiler 1.19.0 (PR #96, capa/pkg/_floor.py): a root
+#      manifest whose floor the running compiler is below is now a hard
+#      error. Measured here on capa 1.19.0 with a `>=99.0.0` floor:
+#      "this project declares capa = '>=99.0.0', but the compiler
+#      running the build is 1.19.0", exit 1. The pinned sentence
+#      understates the protection rather than overstating it, so it
+#      misleads in the safe direction, but it invites the wrong
+#      conclusion that a floor is merely documentation.
+#
+#   2. The pinned floor grammar is `[0-9][0-9.]*[0-9]`, which main has
+#      since narrowed to exactly three numeric components to match the
+#      compiler-side parser. Measured, pinned vs main on the same
+#      manifest: `>=1.17` -> "1.17" vs a refusal, `>=1.2.3.4` ->
+#      "1.2.3.4" vs a refusal. This is a behaviour gap and not a
+#      comment, but it does not reach this repository: `>=1.18.1` is
+#      read identically as 1.18.1 by both, and the divergence only
+#      bites a floor that names a release that does not exist, which
+#      then fails noisily at the compiler download.
+#
+# Nothing else differs between 2db0070 and the compiler's current main
+# in these five files. check_tag_version.sh, clean_room_build.sh and
+# verify_guard_digests.sh are byte-identical, and release-guards.yml
+# differs only in a commented version marker (v1.18.1 -> v1.19.0).
+#
+# NEITHER FINDING IS A REASON TO MOVE THIS PIN UNILATERALLY. The pin is
+# a fleet-wide decision, and moving it in one repository would be the
+# fork this record exists to prevent.
+# ---------------------------------------------------------------------
+
+revision 2db00705e05b1774cf41eb58006e6533cfca4d55
+
+4bee86b2951bd33d3cb8bab6721b2abb30f0533a010dfe93d36ebb275497f1d4  .github/workflows/release-guards.yml
+212b06bb4be0100267fcc98bb2be7f99f4860007f51ae222ed359cddb638eaa2  tools/capa_floor.sh
+420290eb75a96f49aed937be40a3d63d1e2db3aba2de4a4a87c9282eb2a13b38  tools/check_tag_version.sh
+537a7e902540efe4fe5c8f4ae72788b2f3595696b8a7a4bb0a54e19fe523ffcd  tools/clean_room_build.sh
+4fa535d216ecbd647444c80e4cab978ff8e636e1d5edb437842ee561b9f17e0f  tools/verify_guard_digests.sh

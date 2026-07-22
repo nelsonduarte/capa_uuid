@@ -17,8 +17,113 @@
 
 [package]
 name = "capa_uuid"
-version = "0.1.0"
-capa = ">=1.1.0"
+version = "0.2.0"
+# THE COMPILER FLOOR IS LOAD-BEARING, and not only as documentation.
+# tools/capa_floor.sh in the release guards reads this key to decide
+# which RELEASED compiler the clean room downloads, so it is the version
+# the published tarball is actually proven to build with. The compiler
+# also enforces it now, so this line refuses builds on older compilers
+# rather than being a comment about them.
+#
+# It said ">=1.1.0", and that was a false claim. The fleet floor is
+# >=1.18.1, and it is structural rather than a fashion:
+#
+#   * PR #85 (released in 1.18.0) changed the module resolver. Every
+#     self-importing library fails below it, and this package is one:
+#     example.capa says `import capa_uuid.uuid`, and in the extracted
+#     tarball the project root is named `capa_uuid-<tag>`, which a
+#     pre-1.18.0 release resolves to nothing and errors. The manifest
+#     named a compiler that could not build the thing the manifest
+#     describes.
+#   * 1.18.0 compiles everything and then fails `capa test`: under
+#     PyInstaller `sys.executable` is the capa binary itself, which
+#     rejects `-m`, so the clean room's test runner is unusable there.
+#   * 1.18.1 is the first release the whole clean-room flow passes.
+#
+# The floor is a FLEET fact, derived once and asserted by
+# tests/test_release_wiring.sh, which is why it is not re-measured here.
+#
+# Narrowing the supported toolchain is why this is a MINOR bump and not
+# a patch: a consumer pinned to an older compiler could obey the v0.1.0
+# manifest and cannot obey this one. Nothing in the library's API
+# changed.
+#
+# THE ONE CONSUMER IS NOT DISTURBED BY THIS. capa_authgate depends on
+# capa_uuid and pins `tag = "v0.1.0"`, which `capa install` clones by
+# exact tag and then checks against the commit its lockfile records
+# (1fb0048). It does not float, so it keeps resolving the v0.1.0
+# manifest and its old floor until someone deliberately re-pins. The
+# floor set here is a claim it INHERITS at that moment, which is why it
+# is the true one and not the convenient one.
+capa = ">=1.18.1"
+
+# THE CEILING, and why a library that DOES use capabilities still needs
+# one.
+#
+# Without a [capabilities] table `capa --check-capabilities` prints
+# "no package declares a ceiling; nothing to verify" and exits 0. That
+# is a green check that inspected nothing, which is the same shape as
+# the defects the release guards exist to catch, so the choice here is
+# between declaring a ceiling and not running the command.
+#
+# It is worth declaring, and that was measured rather than assumed. A
+# `pub fun load_seed_file(fs: Fs, path: String) -> Result<String,
+# IoError>` added to uuid.capa is a UUID library silently acquiring the
+# authority to read the filesystem; it COMPILES CLEANLY (`capa --check
+# uuid.capa` reported `ok (19 items, 278 expressions typed, 123
+# bindings)`), so the release would ship it. With this table it is
+# refused by name, on BOTH entries:
+#
+#   package 'capa_uuid' declares max=['Clock', 'Random', 'Stdio'] but
+#   its own code introduces 'Fs'
+#
+# THE FIRST ATTEMPT AT THAT PROBE PROVED NOTHING, and it is worth
+# recording why. It called `fs.read_to_string(path)`, which is not a
+# method Capa's `Fs` has, so `--check-capabilities` exited 1 on a TYPE
+# error before the ceiling was ever consulted. A ceiling refusal and a
+# type error are both exit 1; only the message distinguishes them, and
+# only the message is evidence.
+#
+# WHAT THE CEILING ACTUALLY COVERS, and it is NOT the package.
+# `capa --check-capabilities <entry>` covers the IMPORT CLOSURE OF THE
+# ENTRY IT IS GIVEN. A module that is not the entry, and is not imported
+# (directly or transitively) by it, is never opened. The ceiling is
+# exactly as wide as the set of entries the release hands it, and no
+# wider. This package has two top-level modules and the release checks
+# both, so nothing is uncovered here; that is a fact about the release
+# flow, not a property of declaring a `[capabilities]` table.
+# tests/test_release_wiring.sh is what keeps it true: it reads the
+# top-level `*.capa` files off disk and fails if the flow does not name
+# every one of them.
+#
+# WHY THESE THREE NAMES, EXACTLY. The list is the tightest one that
+# still admits both entries, and every narrower list was tried and
+# refused:
+#
+#   * max = []                     uuid.capa introduces 'Clock' and
+#                                  'Random'; both entries fail.
+#   * max = ["Clock", "Random"]    uuid.capa passes; example.capa fails,
+#                                  "introduces 'Stdio'", because the
+#                                  documented example prints. Shipping
+#                                  that would ship a tarball in which a
+#                                  README command errors.
+#   * max = ["Clock", "Random",
+#            "Stdio"]              both entries pass.
+#
+# Clock and Random are IN the ceiling because the library's whole point
+# is that it uses them: `uuid_v4` needs Random and `uuid_v7` needs
+# Random and Clock. A ceiling is not a purity claim, it is a bound, and
+# the bound worth stating here is that a UUID library never grows Fs,
+# Net, Env, Db, Proc, Serve or Unsafe.
+#
+# What this bound does NOT catch: uuid.capa acquiring Stdio, because
+# example.capa already introduces it, and a new function taking Clock or
+# Random, because the library already holds both. `capa --manifest
+# uuid.capa` remains the tighter statement: it reports the per-function
+# surface, where `is_valid`, `version_of` and `nil_uuid` hold nothing at
+# all and only `uuid_v7` holds Clock.
+[capabilities]
+max = ["Clock", "Random", "Stdio"]
 
 [dev-dependencies.capa_test]
 git = "https://github.com/nelsonduarte/capa_test"
